@@ -27,6 +27,7 @@
 #include "spotify/device_policy.h"
 #include "spotify/player.h"
 #include "spotify/ui.h"
+#include "spotify/wifi.h"
 #include <me-safe-task/me-stask.h>
 #include <me-safe-task/me-stask-kcall.h>
 #include "common.h"
@@ -53,7 +54,7 @@ _Static_assert(ME_CORE_T2_IMG_TABLE == 2 && ME_CORE_IMG_TABLE == 3,
 // Static application system RAM survives every asynchronous job.
 static SharedTask shared_task;
 static unsigned long codec_data[64] __attribute__((aligned(64)));
-static int dispatcher_ready, av_loaded, network_ready, unsafe_to_exit, power_locked;
+static int dispatcher_ready, av_loaded, unsafe_to_exit, power_locked;
 static volatile int exit_requested;
 typedef struct DeviceInfo {
     int model;
@@ -93,86 +94,6 @@ static int set_application_directory(int argc, char **argv)
     directory[length] = '\0';
     // The embedded bridge writes ./kcall.prx; never depend on launcher cwd.
     return sceIoChdir(directory);
-}
-
-static int network_probe(void)
-{
-    int ret = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
-    if (ret < 0 && ret != (int)0x80110801) return ret;
-    ret = sceUtilityLoadNetModule(PSP_NET_MODULE_INET);
-    if (ret < 0 && ret != (int)0x80110801) return ret;
-    ret = sceNetInit(0x20000, 0x20, 0x1000, 0x20, 0x1000);
-    if (ret < 0 && ret != (int)0x80410201) return ret;
-    ret = sceNetInetInit();
-    if (ret < 0 && ret != (int)0x80410201) return ret;
-    ret = sceNetResolverInit();
-    if (ret < 0 && ret != (int)0x80410201) return ret;
-    ret = sceNetApctlInit(0x1800, 0x30);
-    if (ret < 0 && ret != (int)0x80410201) return ret;
-    network_ready = 1;
-    memory_log("post-modules");
-
-    if (sceWlanGetSwitchState() == 0) {
-        log_printf("WARNING: WLAN switch is physically OFF!\n");
-    }
-
-    int valid_profiles[16];
-    int valid_count = 0;
-
-    for (int i = 1; i <= 10; ++i) {
-        if (sceUtilityCheckNetParam(i) == 0) {
-            valid_profiles[valid_count++] = i;
-        }
-    }
-    if (valid_count == 0 && sceUtilityCheckNetParam(0) == 0) {
-        valid_profiles[valid_count++] = 0;
-    }
-
-    if (valid_count == 0) {
-        log_printf("Wi-Fi: No profile found in PSP settings!\n");
-        return -112;
-    }
-
-    int connected_profile = -1;
-    for (int p = 0; p < valid_count; ++p) {
-        int prof = valid_profiles[p];
-        ret = sceNetApctlConnect(prof);
-        if (ret == 0) {
-            connected_profile = prof;
-            break;
-        }
-    }
-
-    if (connected_profile < 0) {
-        log_printf("Wi-Fi: Connect failed!\n");
-        return ret;
-    }
-
-    log_printf("Wi-Fi: Connecting (Profile %d)...", connected_profile);
-
-    for (unsigned int attempt = 0; attempt < 300u; ++attempt) {
-        int state = PSP_NET_APCTL_STATE_DISCONNECTED;
-        ret = sceNetApctlGetState(&state);
-        if (ret < 0) return ret;
-
-        if (state == PSP_NET_APCTL_STATE_GOT_IP) {
-            union SceNetApctlInfo info;
-            memset(&info, 0, sizeof info);
-            if (sceNetApctlGetInfo(8, &info) >= 0) {
-                log_printf(" OK! (IP: %s)\n", info.ip);
-            } else {
-                log_printf(" OK!\n");
-            }
-            return 0;
-        }
-        if (state == PSP_NET_APCTL_STATE_DISCONNECTED && attempt > 40u) {
-            log_printf(" Disconnected\n");
-            return -111;
-        }
-        sceKernelDelayThread(100000);
-    }
-    log_printf(" Timeout\n");
-    return -110;
 }
 
 // These callbacks run on SC in kernel mode through the embedded bridge PRX.
@@ -349,11 +270,9 @@ int main(int argc, char **argv)
     int quit_now = 0;
     if (init_result < 0) {
         log_printf("INIT FAIL: 0x%08X\n", (unsigned int)init_result);
-    } else if (network_probe() < 0) {
-        log_printf("NETWORK FAILED\n");
     } else {
-        memory_log("post-network");
-        http_init();
+        /* The interface brings up Wi-Fi itself, so it can show what it is
+         * doing and offer the PSP's connection dialog. */
         if (spotify_ui_run(&exit_requested) == PLAYER_ERR_ME_TIMEOUT) {
             /* A decode may still be running on the ME: never unload under it. */
             unsafe_to_exit = 1;
@@ -399,15 +318,9 @@ controls:
         }
     }
     if (av_loaded) sceUtilityUnloadAvModule(PSP_AV_MODULE_AVCODEC);
-    if (network_ready) {
+    if (wifi_ready()) {
         http_term();
-        sceNetApctlDisconnect();
-        sceNetApctlTerm();
-        sceNetResolverTerm();
-        sceNetInetTerm();
-        sceNetTerm();
-        sceUtilityUnloadNetModule(PSP_NET_MODULE_INET);
-        sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON);
+        wifi_term();
     }
     if (power_locked) scePowerUnlock(0);
     log_printf("Exiting safely\n");
