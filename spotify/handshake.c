@@ -127,9 +127,17 @@ int spotify_connect_and_handshake(spotify_session *session)
     };
     static const int num_candidates = sizeof(candidates) / sizeof(candidates[0]);
 
+    /* On a bad network each candidate can take a DNS timeout plus a connect
+     * timeout; stop trying new ones after this long, so a reconnect while a
+     * track loads does not keep the player waiting for minutes. */
+    const SceInt64 give_up_at = sceKernelGetSystemTimeWide() + 20ll * 1000 * 1000;
     int sock = -1;
     for (int ci = 0; ci < num_candidates; ++ci) {
         const ap_candidate *c = &candidates[ci];
+        if (ci > 0 && sceKernelGetSystemTimeWide() >= give_up_at) {
+            log_printf("Giving up on the remaining APs\n");
+            break;
+        }
 
         log_printf("Trying AP %s:%d... ", c->host, c->port);
         ret = resolve_host(c->host, &ap_addr);
@@ -153,7 +161,7 @@ int spotify_connect_and_handshake(spotify_session *session)
         sin.sin_port = PSP_HTONS(c->port);
         sin.sin_addr = ap_addr;
 
-        ret = sceNetInetConnect(sock, (struct sockaddr *)&sin, sizeof(sin));
+        ret = net_connect(sock, &sin, NET_CONNECT_TIMEOUT_MS);
         if (ret < 0) {
             log_printf("connect failed: %d\n", ret);
             sceNetInetClose(sock);

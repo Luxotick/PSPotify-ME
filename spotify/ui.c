@@ -16,10 +16,12 @@
 #include "session.h"
 #include "site.h"
 #include "webapi.h"
+#include "wifi.h"
 #include <pspaudio.h>
 #include <pspctrl.h>
 #include <pspdisplay.h>
 #include <psphprm.h>
+#include <pspnet_apctl.h>
 #include <pspiofilemgr.h>
 #include <psppower.h>
 #include <psprtc.h>
@@ -113,6 +115,17 @@ static volatile int last_error;    /* why the last track could not play */
 /* Set by the player thread, shown once by the UI thread. */
 static volatile int list_ended, keys_refused;
 
+/* The network watch (net_thread): NET_LOST while it reconnects on its own,
+ * NET_ASK once that failed and the user is asked. The player waits while
+ * it is not NET_OK instead of failing track after track. */
+enum { NET_OK, NET_LOST, NET_ASK };
+static volatile int net_state = NET_OK;
+/* net_retry: try again now. net_abort: stop trying (the PSP's dialog is
+ * about to run, or the app is closing). net_busy: a reconnect is running. */
+static volatile int net_retry, net_abort, net_busy;
+/* The WLAN switch is off: nothing is tried until it is on again. */
+static volatile int net_switch_off;
+
 /* Play order over the queue: identity, or a shuffle that starts with the
  * track the user picked. Repeat: 0 off, 1 the queue, 2 the current track. */
 static int order[MAX_TRACKS];
@@ -131,7 +144,7 @@ static int queue_shown_current = -2;
 /* The song a △ menu was opened for, and what its items do. */
 enum {
     MENU_ADD, MENU_LIKE, MENU_UNLIKE, MENU_PLAY_NOW, MENU_REMOVE, MENU_PIN, MENU_UNPIN,
-    MENU_UPDATE, MENU_UPDATE_LATER, MENU_QUIT, MENU_QUIT_LATER
+    MENU_UPDATE, MENU_UPDATE_LATER, MENU_QUIT, MENU_QUIT_LATER, MENU_NET_DIALOG, MENU_NET_RETRY
 };
 static spotify_track menu_track;
 static int menu_actions[UI_MENU_ITEMS];
@@ -168,6 +181,8 @@ static unsigned int rng_state = 0x9E3779B9u;
 static int seek_preview_ms = -1, seek_steps;
 /* Set after a system dialog held the UI loop, so frame stats skip that gap. */
 static int skip_frame_timing;
+/* HOME's exit request, for screens that wait for a button outside the loop. */
+static volatile int *exit_flag;
 
 /* ------------------------------------------------------------ cover */
 
@@ -321,6 +336,123 @@ static void on_pair_code(const char *code)
     font_draw(FONT_REGULAR, 12, (480 - w) / 2, 196, t->dim,
               "Waiting for approval\xE2\x80\xA6 (only once)");
     render_gu_end();
+}
+
+/* ------------------------------------------------------------ Wi-Fi */
+
+/* Behind the PSP's connection dialog: the app's background and name. */
+static void draw_brand_background(void)
+{
+    const ui_theme *t = &xmb.theme;
+    r_rect(0, 0, 480, 272, t->bg);
+    font_draw(FONT_XBOLD, 20, 24, 18, t->accent, "PSPotify ME");
+}
+
+/* A message with "✕ Try again  START Exit" under it. Returns 1 for try
+ * again, 0 for exit (START or HOME). Buttons held on entry are ignored. */
+static int ask_retry(const char *line1, const char *line2)
+{
+    const ui_theme *t = &xmb.theme;
+    const unsigned ok_icon = prefs[PREF_CONFIRM] ? ICON_CIRCLE : ICON_CROSS;
+    const unsigned ok_button = prefs[PREF_CONFIRM] ? PSP_CTRL_CIRCLE : PSP_CTRL_CROSS;
+    unsigned held = ~0u;
+    for (;;) {
+        render_gu_begin();
+        draw_brand_background();
+        float w = font_width(FONT_BOLD, 15, line1);
+        font_draw(FONT_BOLD, 15, (480 - w) / 2, 108, t->text, line1);
+        if (line2) {
+            w = font_width(FONT_REGULAR, 12, line2);
+            font_draw(FONT_REGULAR, 12, (480 - w) / 2, 134, t->dim, line2);
+        }
+        const float hints = 13 + font_width(FONT_REGULAR, 12, "Try again") + 24 +
+                            font_width(FONT_REGULAR, 12, "START  Exit");
+        float x = (480 - hints) / 2;
+        font_icon(ok_icon, 12, x, 186, t->text);
+        x += 15;
+        x += font_draw(FONT_REGULAR, 12, x, 184, t->text, "Try again") + 24;
+        font_draw(FONT_REGULAR, 12, x, 184, t->text, "START  Exit");
+        render_gu_end();
+
+        SceCtrlData pad;
+        sceCtrlPeekBufferPositive(&pad, 1);
+        const unsigned pressed = pad.Buttons & ~held;
+        held = pad.Buttons;
+        if (pressed & ok_button) return 1;
+        if ((pressed & PSP_CTRL_START) || (exit_flag && *exit_flag)) return 0;
+    }
+}
+
+/* The saved Wi-Fi connection that worked last, tried first at start
+ * (settings.ini: wifi_profile). */
+static int saved_profile = -1;
+static void save_settings(void);
+
+/* The WLAN switch is off: say so, and go on by itself once it is turned on.
+ * Returns 0 (on), or -1 for exit (START or HOME). */
+static int wait_for_switch(void)
+{
+    if (wifi_switch_on()) return 0;
+    log_printf("Wi-Fi: the WLAN switch is off; waiting for it\n");
+    const ui_theme *t = &xmb.theme;
+    unsigned held = ~0u;
+    for (;;) {
+        render_gu_begin();
+        draw_brand_background();
+        static const char line1[] = "Wi-Fi is off";
+        static const char line2[] = "Turn on the WLAN switch to connect.";
+        float w = font_width(FONT_BOLD, 15, line1);
+        font_draw(FONT_BOLD, 15, (480 - w) / 2, 108, t->text, line1);
+        w = font_width(FONT_REGULAR, 12, line2);
+        font_draw(FONT_REGULAR, 12, (480 - w) / 2, 134, t->dim, line2);
+        w = font_width(FONT_REGULAR, 12, "START  Exit");
+        font_draw(FONT_REGULAR, 12, (480 - w) / 2, 184, t->text, "START  Exit");
+        render_gu_end();
+        if (wifi_switch_on()) {
+            log_printf("Wi-Fi: the WLAN switch is on\n");
+            sceKernelDelayThread(500000);   /* the radio starts up */
+            return 0;
+        }
+        SceCtrlData pad;
+        sceCtrlPeekBufferPositive(&pad, 1);
+        const unsigned pressed = pad.Buttons & ~held;
+        held = pad.Buttons;
+        if ((pressed & PSP_CTRL_START) || (exit_flag && *exit_flag)) return -1;
+    }
+}
+
+/* Wi-Fi with the interface already on screen: every saved connection in
+ * turn, then the PSP's own connection dialog until one works or the user
+ * gives up. Returns 0 when online. */
+static int connect_network(void)
+{
+    frame_message("Starting Wi-Fi\xE2\x80\xA6", NULL);
+    int ret;
+    while ((ret = wifi_init()) < 0) {
+        log_printf("Wi-Fi: network start failed (0x%08X)\n", (unsigned int)ret);
+        if (!ask_retry("Could not start the network", NULL)) return ret;
+    }
+    memory_log("post-modules");
+    for (;;) {
+        if (wait_for_switch() < 0) return -1;
+        ret = wifi_connect_saved(exit_flag, on_status);
+        if (ret == 0) break;
+        if (exit_flag && *exit_flag) return -1;
+        if (ret == WIFI_SWITCH_OFF) continue;   /* turned off meanwhile */
+        /* None of them worked (or there is none): let the user pick one or
+         * see what is wrong in the system's dialog. */
+        log_printf("Wi-Fi: opening the connection dialog (%d)\n", ret);
+        ret = wifi_dialog(draw_brand_background, prefs[PREF_CONFIRM]);
+        if (ret == 0) break;
+        const char *why = !wifi_switch_on()
+            ? "Turn on the WLAN switch, then try again."
+            : "Saved connections are in Settings \xE2\x86\x92 Network Settings.";
+        if (!ask_retry("No Wi-Fi connection", why)) return -1;
+    }
+    memory_log("post-network");
+    /* Next start tries this one first. */
+    if (wifi_last_profile() >= 0 && wifi_last_profile() != saved_profile) save_settings();
+    return 0;
 }
 
 /* ------------------------------------------------------------ themes */
@@ -759,7 +891,12 @@ static void save_settings(void)
         fprintf(f, "%s%s%s", i ? "," : "", cat_hidden[cat_all[i]] ? "-" : "", cat_tokens[cat_all[i]]);
     fprintf(f, "\npinned = ");
     for (int i = 0; i < pinned_count; ++i) fprintf(f, "%s%s", i ? "," : "", pinned[i]);
-    fprintf(f, "\n# on: write spotify.log for bug reports (from the next start)\n"
+    fprintf(f, "\n");
+    if (wifi_last_profile() >= 0) saved_profile = wifi_last_profile();
+    if (saved_profile >= 0)
+        fprintf(f, "# The saved Wi-Fi connection tried first (PSP Network Settings)\n"
+                   "wifi_profile = %d\n", saved_profile);
+    fprintf(f, "# on: write spotify.log for bug reports (from the next start)\n"
                "debug = %s\n", log_enabled() ? "on" : "off");
     fclose(f);
 }
@@ -824,11 +961,13 @@ static void load_settings(void)
             else if (!strcmp(key, "categories")) { read_categories(value); has_new_keys = 1; }
             else if (!strcmp(key, "pinned")) read_pins(value);
             else if (!strcmp(key, "debug")) has_debug = 1;   /* read by log_init */
+            else if (!strcmp(key, "wifi_profile")) saved_profile = atoi(value);
             else prefs_read(key, value);
         }
         fclose(f);
     }
     if (!PSPOTIFY_CONNECT) prefs[PREF_CONNECT] = 0;
+    wifi_prefer(saved_profile);
     log_printf("UI: settings read\n");
     apply_equalizer();
     apply_style();
@@ -1146,6 +1285,16 @@ static int player_thread(SceSize args, void *argp)
         }
         request_index = -1;
         current_index = idx;
+        if (net_state != NET_OK) {
+            /* Offline: wait for the network rather than fail this track and
+             * the ones after it. Another pick still takes over. */
+            play_state = PS_LOADING;
+            log_printf("UI: player waits for the network\n");
+            while (net_state != NET_OK && !player_quit && request_index < 0)
+                sceKernelDelayThread(200000);
+            if (player_quit) break;
+            if (request_index >= 0) continue;
+        }
         log_printf("UI: player starts queue[%d] %s\n", idx, queue[idx].id);
         control.stop = 0;
         control.paused = 0;
@@ -1160,7 +1309,10 @@ static int player_thread(SceSize args, void *argp)
         int upcoming = next_index(idx, 1);
         if (upcoming >= 0 && upcoming != idx) spotify_ctx_prefetch(&ctx, queue[upcoming].id);
 
-        int ret = spotify_ctx_play(&ctx, queue[idx].id, &control);
+        /* Its own copy: the UI may replace the queue while this loads. */
+        char track_id[sizeof queue[idx].id];
+        copy_text(track_id, sizeof track_id, queue[idx].id);
+        int ret = spotify_ctx_play(&ctx, track_id, &control);
         log_printf("UI: track %d ended (%d)\n", idx, ret);
         if (ret == PLAYER_ERR_ME_TIMEOUT) {
             me_dead = 1;
@@ -1170,6 +1322,16 @@ static int player_thread(SceSize args, void *argp)
         if (player_quit) break;
         if (request_index >= 0) { failures = 0; continue; }   /* user picked another */
         if (ret == PLAYER_STOPPED) { play_state = PS_IDLE; continue; }
+        if (ret < 0 && (net_state != NET_OK || !wifi_online())) {
+            /* The network went away, not the track: play it again once it is
+             * back, from where it stopped. */
+            log_printf("UI: track %d failed offline; it plays again when online\n", idx);
+            if (control.position_ms > 1000) start_at_ms = control.position_ms;
+            request_index = idx;
+            play_state = PS_LOADING;
+            sceKernelDelayThread(1000000);
+            continue;
+        }
         if (ret < 0) {
             /* Unplayable track: skip ahead, but give up after a few in a row. */
             last_error = ret;
@@ -1210,7 +1372,11 @@ static void play_from(const spotify_track *tracks, int count, int idx, int key, 
     if (queue_key != key || queue_len != count) {
         control.stop = 1;
         request_index = -1;
-        while (play_state == PS_LOADING && current_index >= 0 && !me_dead)
+        /* Let a track that is about to start see the stop, but never hang the
+         * UI on one stuck loading (a reconnect on a bad network); the player
+         * resolves from its own copy of the id. */
+        for (int waited = 0; play_state == PS_LOADING && current_index >= 0 && !me_dead &&
+                             waited < 50; ++waited)
             sceKernelDelayThread(10000);
         memcpy(queue, tracks, sizeof tracks[0] * (size_t)count);
         memset(queued, 0, sizeof queued);
@@ -2011,6 +2177,170 @@ static void options_menu(const ui_event *e)
     ui_menu_open(&xmb, items, n);
 }
 
+/* ------------------------------------------------------------ network watch */
+
+/* Failed connections in a row (with Wi-Fi up) before joining again. */
+#define NET_FAILS_BEFORE_RECONNECT 4
+/* While the user is asked: try again on its own this often. */
+#define NET_ASK_RETRY_US (30ull * 1000 * 1000)
+
+static int net_thread(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    SceUInt64 asked_at = 0;
+    while (!player_quit) {
+        sceKernelDelayThread(500000);
+        if (player_quit || net_abort) continue;
+        if (!wifi_switch_on()) {
+            /* Nothing to try until it is on; the player waits meanwhile. */
+            if (!net_switch_off) log_printf("NET: the WLAN switch is off\n");
+            net_switch_off = 1;
+            net_state = NET_LOST;
+            continue;
+        }
+        if (net_switch_off) {
+            log_printf("NET: the WLAN switch is on again\n");
+            net_switch_off = 0;
+            sceKernelDelayThread(500000);   /* the radio starts up */
+        }
+        const int ap = wifi_state();
+        const int fails = net_failures();
+        const int healthy = ap == PSP_NET_APCTL_STATE_GOT_IP && fails < NET_FAILS_BEFORE_RECONNECT;
+        if (net_state == NET_ASK) {
+            if (healthy) {
+                log_printf("NET: online again\n");
+                net_state = NET_OK;
+                continue;
+            }
+            if (!net_retry && sceKernelGetSystemTimeWide() - asked_at < NET_ASK_RETRY_US) continue;
+            log_printf("NET: trying again\n");
+        } else {
+            if (healthy) continue;
+            if (ap != PSP_NET_APCTL_STATE_GOT_IP)
+                log_printf("NET: Wi-Fi connection lost (state %d%s)\n", ap,
+                           wifi_switch_on() ? "" : ", WLAN switch off");
+            else
+                log_printf("NET: %d connections in a row failed with Wi-Fi up; joining again\n", fails);
+            net_state = NET_LOST;
+        }
+        net_retry = 0;
+        net_busy = 1;
+        int ret = -1;
+        for (int round = 0; round < 2 && ret != 0 && !player_quit && !net_abort; ++round)
+            ret = wifi_reconnect(&net_abort);
+        net_failures_reset();
+        if (ret == 0) {
+            log_printf("NET: reconnected\n");
+            net_state = NET_OK;
+        } else if (!net_abort) {
+            if (net_state != NET_ASK) log_printf("NET: could not reconnect (%d); asking\n", ret);
+            net_state = NET_ASK;
+            asked_at = sceKernelGetSystemTimeWide();
+        }
+        net_busy = 0;
+    }
+    return 0;
+}
+
+/* Behind the system's dialogs (here, the connection dialog): the app, darkened so
+ * their white text reads on any theme. */
+static void draw_app_dimmed(void)
+{
+    ui_draw(&xmb);
+    r_rect(0, 0, 480, 272, 0xB0000000u);
+}
+
+/* Behind the PSP's connection dialog: the app as it was. */
+static void draw_app_frame(void)
+{
+    sync_state();
+    draw_app_dimmed();
+}
+
+/* "Choose a network": the PSP's own dialog, as at start. */
+static void choose_network(void)
+{
+    /* The menu's closing animation does not run while the dialog is up. */
+    xmb.menu.open = 0;
+    xmb.menu_pos = 0.0f;
+    net_abort = 1;
+    if (net_busy) frame_message("One moment\xE2\x80\xA6", NULL);
+    for (int i = 0; i < 100 && net_busy; ++i) sceKernelDelayThread(50000);
+    log_printf("NET: opening the connection dialog\n");
+    const int ret = wifi_dialog(draw_app_frame, prefs[PREF_CONFIRM]);
+    skip_frame_timing = 1;
+    net_failures_reset();
+    if (ret == 0) {
+        net_state = NET_OK;
+    } else {
+        net_retry = 1;
+        ui_toast(&xmb, "Still offline: trying again\xE2\x80\xA6");
+    }
+    net_abort = 0;
+}
+
+/* Back online: the cover and the list thumbnails that failed meanwhile are
+ * fetched again. */
+static void retry_images(void)
+{
+    const int idx = current_index;
+    if (!xmb.now.cover && idx >= 0 && idx < queue_len && queue[idx].has_cover) {
+        cover_request = queue[idx];
+        ++cover_request_seq;
+    }
+    if (thumb_lock < 0) return;
+    sceKernelWaitSema(thumb_lock, 1, NULL);
+    for (int i = 0; i < THUMB_SLOTS; ++i)
+        if (thumbs[i].state == THUMB_FAILED && !thumbs[i].tex) thumbs[i].state = THUMB_FREE;
+    sceKernelSignalSema(thumb_lock, 1);
+    log_printf("NET: fetching the images that failed offline\n");
+}
+
+/* Toasts for the watch, and the card once it gave up. The card waits for
+ * the slide to open and for no other menu to be up; closing it with the
+ * back button means keep trying. */
+static int net_card_pending, net_card_open;
+
+static void handle_network(void)
+{
+    static int seen = NET_OK, switch_seen;
+    const int state = net_state;
+    if (net_switch_off != switch_seen) {
+        switch_seen = net_switch_off;
+        if (switch_seen) ui_toast(&xmb, "Wi-Fi is off: turn on the WLAN switch");
+    }
+    if (state != seen) {
+        if (state == NET_LOST && seen == NET_OK && !switch_seen)
+            ui_toast(&xmb, "Connection lost: reconnecting\xE2\x80\xA6");
+        else if (state == NET_OK) {
+            ui_toast(&xmb, "Back online");
+            retry_images();
+        }
+        net_card_pending = state == NET_ASK;
+        seen = state;
+    }
+    const int ours = xmb.menu.open && menu_actions[0] == MENU_NET_DIALOG;
+    if (net_card_open && !ours) {
+        /* Closed without a choice (or another menu took its place). */
+        net_card_open = 0;
+        if (state == NET_ASK) net_retry = 1;
+    }
+    if (net_card_open && state != NET_ASK) {
+        xmb.menu.open = 0;
+        net_card_open = 0;
+    }
+    if (net_card_pending && state == NET_ASK && !xmb.menu.open && !xmb.moving) {
+        static const char *const items[] = { "Choose a network", "Keep trying" };
+        menu_actions[0] = MENU_NET_DIALOG;
+        menu_actions[1] = MENU_NET_RETRY;
+        ui_menu_open(&xmb, items, 2);
+        snprintf(xmb.menu.title, sizeof xmb.menu.title, "No connection");
+        net_card_pending = 0;
+        net_card_open = 1;
+    }
+}
+
 static void menu_choice(const ui_event *e)
 {
     if (e->value < 0 || e->value >= UI_MENU_ITEMS) return;
@@ -2028,6 +2358,15 @@ static void menu_choice(const ui_event *e)
         break;
     case MENU_QUIT_LATER:
         ui_toast(&xmb, "The new version starts next time");
+        break;
+    case MENU_NET_DIALOG:
+        net_card_open = 0;
+        choose_network();
+        break;
+    case MENU_NET_RETRY:
+        net_card_open = 0;
+        net_retry = 1;
+        ui_toast(&xmb, "Trying again\xE2\x80\xA6");
         break;
     case MENU_ADD:
         if (current_index < 0) {
@@ -2581,8 +2920,14 @@ int spotify_ui_run(volatile int *exit_requested)
     /* Full speed for the whole session: at 222 MHz each TLS handshake took
      * 0.6-1.3 s on hardware (about 0.25 s at 333 MHz). */
     scePowerSetClockFrequency(333, 333, 166);
+    exit_flag = exit_requested;
     if (setup_ui() < 0) return 0;
     memory_log("ui-ready");
+    if (connect_network() < 0) {
+        render_gu_term();
+        return 0;
+    }
+    http_init();
 
     spotify_ui_hooks hooks = { on_status, on_pair_code };
     int ret = spotify_ctx_start(&ctx, &hooks);
@@ -2622,6 +2967,8 @@ int spotify_ui_run(volatile int *exit_requested)
     if (cover_thid >= 0) sceKernelStartThread(cover_thid, 0, NULL);
     if (loader_thid >= 0) sceKernelStartThread(loader_thid, 0, NULL);
     if (thumb_thid >= 0) sceKernelStartThread(thumb_thid, 0, NULL);
+    SceUID net_thid = sceKernelCreateThread("netwatch", net_thread, 0x30, 0x8000, 0, NULL);
+    if (net_thid >= 0) sceKernelStartThread(net_thid, 0, NULL);
     if (thid >= 0) sceKernelStartThread(thid, 0, NULL);
 
     SceUInt64 last = sceKernelGetSystemTimeWide(), stats_start = last, last_input = last;
@@ -2672,6 +3019,7 @@ int spotify_ui_run(volatile int *exit_requested)
             last = sceKernelGetSystemTimeWide();
         }
         handle_connect();
+        handle_network();
         sync_state();
         report_connect();
         log_tick();
@@ -2696,8 +3044,9 @@ int spotify_ui_run(volatile int *exit_requested)
     log_printf("UI: exit requested\n");
     frame_message("Stopping\xE2\x80\xA6", NULL);
     player_quit = 1;
-    SceUID helpers[3] = { cover_thid, loader_thid, thumb_thid };
-    for (int i = 0; i < 3; ++i) {
+    net_abort = 1;
+    SceUID helpers[4] = { cover_thid, loader_thid, thumb_thid, net_thid };
+    for (int i = 0; i < 4; ++i) {
         if (helpers[i] < 0) continue;
         SceUInt timeout = 20u * 1000u * 1000u;
         if (sceKernelWaitThreadEnd(helpers[i], &timeout) < 0) sceKernelTerminateThread(helpers[i]);

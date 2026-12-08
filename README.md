@@ -39,7 +39,7 @@ Requires **Spotify Premium**.
 | Untested | PSP-E1000 (Street) and anything else. Unknown models and Media Engine images refuse safely. Hardware feedback wanted. |
 | Firmware | 6.61 with ARK CFW. 6.60 is also accepted on the PSP-1000 (tested) and the PSP Go. The Media Engine bring-up refuses any other firmware. |
 | Memory | Works with the default memory layout; ARK's extra-memory (highmem) option is not needed. |
-| Network | A Wi-Fi profile saved in the PSP's network settings |
+| Network | A Wi-Fi connection saved in the PSP's network settings. The app tries each saved connection in turn, starting with the one that worked last time, and, if none works, opens the PSP's own connection dialog. With the WLAN switch off it waits for it |
 | Account | Spotify Premium |
 
 ## Install

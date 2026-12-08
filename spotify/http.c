@@ -15,6 +15,12 @@
 #define BODY_UNTIL_CLOSE UINT64_MAX
 #define MAX_REDIRECTS 5
 #define SOCK_TIMEOUT_US (15u * 1000u * 1000u)
+/* Socket options and errno values of the PSP's network stack. */
+#define PSP_SO_NONBLOCK 0x1009
+#define PSP_EAGAIN 11
+#define PSP_EINPROGRESS 119
+#define PSP_EALREADY 120
+#define PSP_EISCONN 127
 /* Internal: a pooled connection turned out to be closed; retry fresh. */
 #define STALE_CONNECTION (-50)
 
@@ -295,6 +301,54 @@ static int parse_url(const char *url, url_parts *u)
     return (n < 0 || (size_t)n >= sizeof u->path) ? -1 : 0;
 }
 
+static volatile int failures_in_a_row;
+
+int net_failures(void)
+{
+    return failures_in_a_row;
+}
+
+void net_failures_reset(void)
+{
+    failures_in_a_row = 0;
+}
+
+int net_connect(int sock, const struct sockaddr_in *sin, int timeout_ms)
+{
+    int on = 1;
+    sceNetInetSetsockopt(sock, SOL_SOCKET, PSP_SO_NONBLOCK, &on, sizeof on);
+    int ret = sceNetInetConnect(sock, (const struct sockaddr *)sin, sizeof *sin);
+    int err = ret < 0 ? sceNetInetGetErrno() : 0;
+    const SceInt64 deadline = sceKernelGetSystemTimeWide() + (SceInt64)timeout_ms * 1000;
+    /* In progress: wait for it to finish. Asking connect again says when
+     * (EISCONN). Always sleep between asks: a dead network must not turn
+     * this into a busy loop that starves lower-priority threads (the
+     * system's HOME dialog among them). */
+    while (ret < 0 && (err == PSP_EINPROGRESS || err == PSP_EALREADY || err == PSP_EAGAIN)) {
+        if (sceKernelGetSystemTimeWide() >= deadline) {
+            err = -1;
+            break;
+        }
+        sceKernelDelayThread(50000);
+        ret = sceNetInetConnect(sock, (const struct sockaddr *)sin, sizeof *sin);
+        err = ret < 0 ? sceNetInetGetErrno() : 0;
+        if (ret < 0 && err == PSP_EISCONN) ret = err = 0;
+    }
+    int off = 0;
+    sceNetInetSetsockopt(sock, SOL_SOCKET, PSP_SO_NONBLOCK, &off, sizeof off);
+    if (ret == 0) {
+        failures_in_a_row = 0;
+        return 0;
+    }
+    ++failures_in_a_row;
+    if (err == -1) {
+        log_printf("NET: connect timed out after %d ms\n", timeout_ms);
+        return -110;
+    }
+    log_printf("NET: connect failed, errno %d\n", err);
+    return ret < 0 ? ret : -1;
+}
+
 static int tcp_connect(const char *host, unsigned short port)
 {
     struct sockaddr_in sin;
@@ -304,6 +358,7 @@ static int tcp_connect(const char *host, unsigned short port)
     int ret = net_resolve(host, &sin.sin_addr);
     if (ret < 0) {
         log_printf("HTTP: DNS %s failed 0x%08X\n", host, (unsigned int)ret);
+        ++failures_in_a_row;
         return ret;
     }
     const uint8_t *ip = (const uint8_t *)&sin.sin_addr;
@@ -315,7 +370,7 @@ static int tcp_connect(const char *host, unsigned short port)
     unsigned int timeout = SOCK_TIMEOUT_US;
     sceNetInetSetsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
     sceNetInetSetsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
-    ret = sceNetInetConnect(sock, (struct sockaddr *)&sin, sizeof sin);
+    ret = net_connect(sock, &sin, NET_CONNECT_TIMEOUT_MS);
     if (ret < 0) {
         log_printf("HTTP: connect %s:%u failed %d\n", host, (unsigned int)port, ret);
         sceNetInetClose(sock);
