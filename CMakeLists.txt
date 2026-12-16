@@ -61,6 +61,7 @@ add_executable(psp-dualcore-actions
     spotify/render_gu.c
     spotify/connect.c
     spotify/site.c
+    spotify/wifi.c
     spotify/prefs.c
     spotify/ui.c
     ui/xmb.c
