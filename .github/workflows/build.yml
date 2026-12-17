@@ -30,3 +30,44 @@ jobs:
           name: PSPotify-ME
           path: dist/
           if-no-files-found: error
+
+  release:
+    # A push to master with a VERSION that has no release yet gets a draft
+    # release holding this build's PSPotify-ME.zip, with the commits since the
+    # last release as notes to edit. Later pushes before it is published swap
+    # in the newer build. Publishing it updates the site as before.
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download the build
+        uses: actions/download-artifact@v4
+        with:
+          name: PSPotify-ME
+          path: dist
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty')
+          suffix=$(echo "$last" | sed 's/^v[0-9.]*//') # -alpha
+          tag="v$(tr -d '[:space:]' < VERSION)$suffix"
+          draft=$(gh release list --json tagName,isDraft --jq ".[] | select(.tagName == \"$tag\") | .isDraft")
+          if [ "$draft" = false ]; then
+            echo "$tag is already released."
+          elif [ "$draft" = true ]; then
+            gh release upload "$tag" dist/PSPotify-ME.zip --clobber
+            gh release edit "$tag" --target "$GITHUB_SHA"
+          else
+            git log --no-merges --format='- %s' ${last:+"$last..HEAD"} > notes.md
+            gh release create "$tag" dist/PSPotify-ME.zip --draft ${suffix:+--prerelease} --target "$GITHUB_SHA" \
+              --title "PSPotify ME $tag" --notes-file notes.md
+          fi
