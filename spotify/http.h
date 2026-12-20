@@ -30,9 +30,21 @@ typedef struct {
 } http_stream;
 
 struct in_addr;
+struct sockaddr_in;
 /* DNS lookup with a short cache, serialised across threads. Returns < 0 on
  * failure. Used for HTTP and for the Spotify access point. */
 int net_resolve(const char *host, struct in_addr *out);
+
+/* Connects a TCP socket, giving up after timeout_ms: a plain blocking
+ * connect waits for the stack's own limit (over a minute) when the network
+ * drops packets. Returns 0, or < 0 with the socket still to be closed by
+ * the caller. The socket is left blocking. */
+int net_connect(int sock, const struct sockaddr_in *sin, int timeout_ms);
+#define NET_CONNECT_TIMEOUT_MS 8000
+/* Connections (and lookups) that failed in a row since the last one that
+ * worked: the sign of a network that is up but lets nothing through. */
+int net_failures(void);
+void net_failures_reset(void);
 
 /* A connected TCP socket to host:port (DNS through the cache), or < 0. */
 int http_connect(const char *host, unsigned short port);
