@@ -32,10 +32,12 @@ jobs:
           if-no-files-found: error
 
   release:
-    # A push to master with a VERSION that has no release yet gets a draft
-    # release holding this build's PSPotify-ME.zip, with the commits since the
-    # last release as notes to edit. Later pushes before it is published swap
-    # in the newer build. Publishing it updates the site as before.
+    # A push to master with a VERSION that has no release yet publishes it,
+    # with this build's PSPotify-ME.zip and the commits since the last release
+    # as notes. A draft already made for that VERSION gets this build and is
+    # published as it is, notes included. A release made with this workflow's
+    # token doesn't start site.yml, so the job starts the site rebuild itself,
+    # the same way site.yml's republish job does.
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
@@ -43,6 +45,7 @@ jobs:
       group: release
     permissions:
       contents: write
+      actions: write
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -53,7 +56,7 @@ jobs:
         with:
           name: PSPotify-ME
           path: dist
-      - name: Draft the release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -63,11 +66,13 @@ jobs:
           draft=$(gh release list --json tagName,isDraft --jq ".[] | select(.tagName == \"$tag\") | .isDraft")
           if [ "$draft" = false ]; then
             echo "$tag is already released."
+            exit 0
           elif [ "$draft" = true ]; then
             gh release upload "$tag" dist/PSPotify-ME.zip --clobber
-            gh release edit "$tag" --target "$GITHUB_SHA"
+            gh release edit "$tag" --target "$GITHUB_SHA" --draft=false
           else
             git log --no-merges --format='- %s' ${last:+"$last..HEAD"} > notes.md
-            gh release create "$tag" dist/PSPotify-ME.zip --draft ${suffix:+--prerelease} --target "$GITHUB_SHA" \
+            gh release create "$tag" dist/PSPotify-ME.zip ${suffix:+--prerelease} --target "$GITHUB_SHA" \
               --title "PSPotify ME $tag" --notes-file notes.md
           fi
+          gh workflow run site.yml --ref master
