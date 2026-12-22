@@ -77,7 +77,7 @@ In Settings, ✕ or ← / → changes the selected option. **Settings → Contro
 | Layout | Start screen; Now Playing layout (classic, centered, text only); playlist order (Spotify's, by name, by size) |
 | Categories | Reorder (SELECT, ↑/↓) or hide (✕) the categories across the top |
 | Sound | Equalizer presets or your own five bands; same loudness for every song (Spotify's normalization values) |
-| Playback | Sleep timer, which pauses or turns the PSP off when it ends; battery saver (fewer frames while idle); CPU speed |
+| Playback | Sleep timer, which pauses or turns the PSP off when it ends; sleep when nothing plays (5 to 30 minutes); battery saver (fewer frames while idle); CPU speed |
 | Controls | Confirm button, L/R behavior, volume step, headphone remote |
 | About | The version, and updates: the app checks at start (you can turn that off) and asks before installing a new release in place, keeping the old EBOOT as `EBOOT.OLD`; it runs the next time you start the app |
 | Quit | Back to the PSP menu (START does the same) |
@@ -184,6 +184,7 @@ BL, SD, unknown images, partial inspection failures and unsupported firmware ref
 ### Limitations
 
 - **Library limits:** up to 100 playlists and 500 songs per list; search shows up to 50 songs.
+- **Sleep:** the power switch puts the PSP to sleep: the music stops, and on waking the song is back, paused where it was (Wi-Fi reconnects on its own). **Settings → Playback → Sleep when nothing plays** (5 to 30 minutes, off by default) also puts it to sleep after that long with nothing playing and no button pressed. The XMB's own Auto Sleep does not apply: its idle timer is not available to the app.
 - **Text:** Latin letters, including Turkish and most European accents, display properly. Other scripts (Cyrillic, Greek, Japanese, …) show `?`.
 - **Errors:** a track that fails to play is skipped, and the screen says why (no Premium, not enough memory, no playable file). After three failures in a row playback stops.
 - **Long sessions:** sign-in tokens renew in the background every 50 minutes; a 4-hour session has been reported to play through.

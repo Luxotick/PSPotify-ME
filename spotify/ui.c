@@ -126,6 +126,12 @@ static volatile int net_retry, net_abort, net_busy;
 /* The WLAN switch is off: nothing is tried until it is on again. */
 static volatile int net_switch_off;
 
+/* The power switch: the PSP sleeps once the music has stopped. */
+static int (*sleep_before)(void), (*sleep_after)(void);
+static volatile int power_switch, power_suspending, power_resumed;
+static volatile int power_info;        /* what the callback said; 0: no music for a while */
+static SceInt64 power_quiet_until;     /* switch events right after waking */
+
 /* Play order over the queue: identity, or a shuffle that starts with the
  * track the user picked. Repeat: 0 off, 1 the queue, 2 the current track. */
 static int order[MAX_TRACKS];
@@ -2341,6 +2347,149 @@ static void handle_network(void)
     }
 }
 
+/* ------------------------------------------------------------ sleep */
+
+/* The player keeps PS_LOADING for a whole track: it is still loading until
+ * the first audio, and in a track (playing or paused) after that. */
+static int track_loading(void)
+{
+    return request_index >= 0 || (play_state == PS_LOADING && control.position_ms == 0);
+}
+
+static int track_playing(void)
+{
+    return track_loading() || (play_state == PS_LOADING && !control.paused);
+}
+
+void spotify_ui_set_sleep_hooks(int (*before)(void), int (*after)(void))
+{
+    sleep_before = before;
+    sleep_after = after;
+}
+
+static int power_callback(int count, int info, void *arg)
+{
+    (void)count;
+    (void)arg;
+    if (info & PSP_POWER_CB_POWER_SWITCH) {
+        power_info = info;
+        power_switch = 1;
+    }
+    if (info & PSP_POWER_CB_SUSPENDING) power_suspending = 1;
+    if (info & PSP_POWER_CB_RESUME_COMPLETE) power_resumed = 1;
+    return 0;
+}
+
+/* Runs the power callback; it only sets flags for the UI thread. */
+static int power_thread(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    const SceUID cb = sceKernelCreateCallback("power", power_callback, NULL);
+    const int ret = cb >= 0 ? scePowerRegisterCallback(-1, cb) : cb;
+    log_printf("UI: power callback 0x%08X\n", (unsigned int)ret);
+    sceKernelSleepThreadCB();
+    return 0;
+}
+
+/* The power switch was moved: stop the music, sleep, and on waking pick the
+ * song up again paused where it was. Returns 1 when the app must stop (the
+ * power lock could not be taken again). */
+static int handle_power(void)
+{
+    if (!power_switch) return 0;
+    power_switch = 0;
+    if (!sleep_before || !sleep_after || me_dead) return 0;
+    if (sceKernelGetSystemTimeWide() < power_quiet_until) return 0;
+    const int idx = current_index;
+    const unsigned pos = control.position_ms;
+    log_printf("UI: %s: going to sleep (track %d at %u ms, %s; event 0x%08X, battery %d%%)\n",
+               power_info ? "power switch" : "no music", idx, pos,
+               track_playing() ? "playing" : "not playing", (unsigned int)power_info,
+               scePowerGetBatteryLifePercent());
+    power_info = 0;
+    frame_message("Going to sleep\xE2\x80\xA6", NULL);
+    /* A playing song is paused (the Media Engine is idle then) and stays
+     * paused on waking; one still loading is stopped and loaded again. */
+    const int reload = track_loading();
+    if (reload) {
+        request_index = -1;
+        control.stop = 1;
+        for (int w = 0; w < 300 && (play_state == PS_PLAYING || play_state == PS_LOADING); ++w)
+            sceKernelDelayThread(10000);
+    } else {
+        control.paused = 1;
+        sceKernelDelayThread(200000);    /* the decode in flight ends */
+    }
+    log_flush();
+    if (sleep_before() < 0) {
+        log_printf("UI: the power lock stays; no sleep\n");
+        ui_toast(&xmb, "Could not sleep now");
+        return 0;
+    }
+    power_suspending = 0;
+    power_resumed = 0;
+    scePowerRequestSuspend();
+    /* The PSP sleeps somewhere in here; this thread goes on once it wakes.
+     * If it never starts to sleep, carry on after 5 s. */
+    for (int w = 0; w < 100 && !power_suspending && !power_resumed; ++w)
+        sceKernelDelayThread(50000);
+    for (int w = 0; w < 200 && power_suspending && !power_resumed; ++w)
+        sceKernelDelayThread(50000);
+    log_printf("UI: awake (slept: %s)\n", power_suspending ? "yes" : "no");
+    frame_message("Waking up\xE2\x80\xA6", NULL);
+    if (sleep_after() < 0) {
+        log_printf("UI: the power lock could not be taken again\n");
+        me_dead = 1;
+        return 1;
+    }
+    power_switch = 0;
+    power_quiet_until = sceKernelGetSystemTimeWide() + 2000000;
+    skip_frame_timing = 1;
+    if (reload && idx >= 0 && idx < queue_len) {
+        start_at_ms = pos > 1000 ? (int)pos : 0;
+        start_paused = 1;
+        request_index = idx;
+    }
+    return 0;
+}
+
+/* Sleep when nothing plays: after the chosen minutes with nothing playing
+ * (stopped or paused) and no button pressed, the PSP goes to sleep the way
+ * the power switch does. The system's own Auto Sleep cannot be used: its
+ * idle timer is not available to the app (scePowerGetIdleTimer fails). */
+static const int auto_sleep_minutes[] = { 0, 5, 10, 15, 30 };
+
+static void handle_auto_sleep(SceUInt64 last_input)
+{
+    static SceInt64 quiet_since;    /* the last music, button or wake-up */
+    const SceInt64 now = sceKernelGetSystemTimeWide();
+    /* Only this timer and the power switch put the PSP to sleep, never the
+     * system's Auto Sleep: no button is pressed while music plays. The screen
+     * still goes off as set in the system. */
+    static SceInt64 ticked;
+    if (now - ticked > 1000000) {
+        ticked = now;
+        scePowerTick(PSP_POWER_TICK_SUSPEND);
+    }
+    if (!quiet_since || track_playing() || xmb.menu.open) quiet_since = now;
+    if ((SceInt64)last_input > quiet_since) quiet_since = (SceInt64)last_input;
+    if (power_resumed) {
+        power_resumed = 0;
+        quiet_since = now;
+    }
+    const int choice = prefs[PREF_AUTO_SLEEP];
+    const int choices = (int)(sizeof auto_sleep_minutes / sizeof auto_sleep_minutes[0]);
+    const int minutes = choice > 0 && choice < choices ? auto_sleep_minutes[choice] : 0;
+    if (!minutes || !sleep_before || me_dead || now - quiet_since < (SceInt64)minutes * 60000000)
+        return;
+    log_printf("UI: %d min with nothing playing: going to sleep\n", minutes);
+    quiet_since = now;
+    power_quiet_until = 0;
+    power_info = 0;
+    power_switch = 1;               /* the power switch's way, next frame */
+}
+
 static void menu_choice(const ui_event *e)
 {
     if (e->value < 0 || e->value >= UI_MENU_ITEMS) return;
@@ -2967,6 +3116,8 @@ int spotify_ui_run(volatile int *exit_requested)
     if (cover_thid >= 0) sceKernelStartThread(cover_thid, 0, NULL);
     if (loader_thid >= 0) sceKernelStartThread(loader_thid, 0, NULL);
     if (thumb_thid >= 0) sceKernelStartThread(thumb_thid, 0, NULL);
+    SceUID power_thid = sceKernelCreateThread("power", power_thread, 0x18, 0x1000, 0, NULL);
+    if (power_thid >= 0) sceKernelStartThread(power_thid, 0, NULL);
     SceUID net_thid = sceKernelCreateThread("netwatch", net_thread, 0x30, 0x8000, 0, NULL);
     if (net_thid >= 0) sceKernelStartThread(net_thid, 0, NULL);
     if (thid >= 0) sceKernelStartThread(thid, 0, NULL);
@@ -3020,6 +3171,8 @@ int spotify_ui_run(volatile int *exit_requested)
         }
         handle_connect();
         handle_network();
+        if (handle_power()) quit = 1;
+        handle_auto_sleep(last_input);
         sync_state();
         report_connect();
         log_tick();
