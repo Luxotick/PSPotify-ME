@@ -249,6 +249,32 @@ static int initialize(void)
                : device.model == 4 ? "PSP Go" : "PSP-3000", device.model);
     return 0;
 }
+
+/* The power switch. The power lock taken at start keeps the PSP awake;
+ * dropping it lets the switch's sleep go ahead. The Media Engine stays as
+ * it is: it keeps our code through a sleep, and handing it back first
+ * (dispatcher restored, codec unloaded) made the PSP fail to sleep and
+ * turn off. Nothing may be decoding. */
+static int me_before_sleep(void)
+{
+    if (power_locked) {
+        const int ret = scePowerUnlock(0);
+        report_return("sleep: power unlock", ret);
+        if (ret < 0) return ret;
+        power_locked = 0;
+    }
+    return 0;
+}
+
+static int me_after_sleep(void)
+{
+    const int ret = scePowerLock(0);
+    report_return("wake: power lock", ret);
+    if (ret < 0) return ret;
+    power_locked = 1;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     pspDebugScreenInit();
@@ -273,6 +299,7 @@ int main(int argc, char **argv)
     } else {
         /* The interface brings up Wi-Fi itself, so it can show what it is
          * doing and offer the PSP's connection dialog. */
+        spotify_ui_set_sleep_hooks(me_before_sleep, me_after_sleep);
         if (spotify_ui_run(&exit_requested) == PLAYER_ERR_ME_TIMEOUT) {
             /* A decode may still be running on the ME: never unload under it. */
             unsafe_to_exit = 1;

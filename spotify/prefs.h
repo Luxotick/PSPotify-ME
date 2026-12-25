@@ -50,6 +50,7 @@ typedef enum {
     PREF_SLEEP_ACTION,
     PREF_BATTERY,
     PREF_CPU,
+    PREF_AUTO_SLEEP,        /* sleep after a while with nothing playing */
     PREF_CONNECT,
     /* Controls */
     PREF_CONFIRM,

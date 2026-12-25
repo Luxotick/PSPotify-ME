@@ -8,5 +8,8 @@
  * Returns PLAYER_ERR_ME_TIMEOUT if the ME stopped responding (reboot
  * needed to exit), otherwise 0. */
 int spotify_ui_run(volatile int *exit_requested);
+/* For the power switch (main.c): before returns 0 when the PSP may sleep;
+ * after runs once it is awake (0 on success). */
+void spotify_ui_set_sleep_hooks(int (*before)(void), int (*after)(void));
 
 #endif /* SPOTIFY_UI_H */

@@ -39,6 +39,9 @@ static const char *const sleep_names[] = { "Off", "15 min", "30 min", "45 min", 
                                            "90 min" };
 static const char *const sleep_action_names[] = { "Pause", "Turn off the PSP" };
 static const char *const sleep_action_tokens[] = { "pause", "power_off" };
+/* The order of ui.c's auto_sleep_minutes[]. */
+static const char *const auto_sleep_names[] = { "Off", "5 min", "10 min", "15 min", "30 min" };
+static const char *const auto_sleep_tokens[] = { "off", "5", "10", "15", "30" };
 static const char *const cpu_names[] = { "333 MHz (fastest)", "266 MHz", "222 MHz (saves battery)" };
 static const char *const cpu_tokens[] = { "333", "266", "222" };
 static const char *const confirm_names[] = { "Cross", "Circle" };
@@ -94,6 +97,8 @@ static pref_def defs[PREF_COUNT] = {
     [PREF_BATTERY] = CHOICE("battery_saver", "Battery saver", PREF_GROUP_PLAYBACK, off_on,
                             on_off_tokens, 0),
     [PREF_CPU] = CHOICE("cpu_speed", "CPU speed", PREF_GROUP_PLAYBACK, cpu_names, cpu_tokens, 0),
+    [PREF_AUTO_SLEEP] = CHOICE("auto_sleep", "Sleep when nothing plays", PREF_GROUP_PLAYBACK,
+                               auto_sleep_names, auto_sleep_tokens, 0),
     [PREF_CONNECT] = CHOICE("connect", "Spotify Connect", PREF_HIDDEN, off_on, on_off_tokens, 0),
     [PREF_CONFIRM] = CHOICE("confirm_button", "Confirm button", PREF_GROUP_CONTROLS,
                             confirm_names, confirm_tokens, 0),
