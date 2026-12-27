@@ -39,7 +39,8 @@ function card(t) {
   row.className = 'row';
   const open = document.createElement('a');
   open.className = 'button ghost';
-  open.href = `editor.html?theme=${encodeURIComponent(t.folder)}`;
+  open.href = `?theme=${encodeURIComponent(t.folder)}#editor`;
+  open.dataset.theme = t.folder; // editor.js opens it without a reload
   open.textContent = 'Open in editor';
   const dl = document.createElement('button');
   dl.type = 'button';
@@ -64,6 +65,8 @@ function card(t) {
 try {
   const list = await loadIndex();
   grid.replaceChildren(...list.map(card));
+  // The cards push the page down: go back to the section the link asked for.
+  if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
   if (!list.length) grid.innerHTML = '<p class="muted">No themes yet.</p>';
 } catch (err) {
   console.error(err);

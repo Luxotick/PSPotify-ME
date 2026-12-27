@@ -212,6 +212,15 @@ select.addEventListener('change', () => {
   select.value = '';
 });
 
+// "Open in editor" on a gallery card.
+document.addEventListener('click', (e) => {
+  const link = e.target.closest('a[data-theme]');
+  if (!link || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  startFrom(link.dataset.theme);
+  $('editor').scrollIntoView();
+});
+
 // ?theme=Folder opens a gallery theme; otherwise the last draft, or Midnight.
 const wanted = new URLSearchParams(location.search).get('theme');
 let draft = null;
@@ -254,9 +263,17 @@ $('copy').addEventListener('click', async () => {
 
 // ------------------------------------------------------------------ preview
 const screen = $('screen');
-screen.addEventListener('pointerdown', () => screen.focus());
+screen.addEventListener('pointerdown', () => screen.focus({ preventScroll: true }));
 
-startPSP($('canvas')).then((p) => {
+// The interface is about 1 MB, so it only loads once the editor is near.
+const near = new IntersectionObserver((entries) => {
+  if (!entries.some((e) => e.isIntersecting)) return;
+  near.disconnect();
+  start();
+}, { rootMargin: '600px' });
+near.observe(screen);
+
+const start = () => startPSP($('canvas')).then((p) => {
   psp = p;
   bindKeys(screen, psp);
   bindPad($('pad'), psp);
