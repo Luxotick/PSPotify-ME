@@ -7,7 +7,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="css/main.css">
+<link rel="stylesheet" href="css/home.css">
 <!-- three.js, only fetched when the 3D view opens. -->
 <script type="importmap">
 { "imports": {
@@ -24,7 +24,7 @@
 <header class="hero" id="top">
 <canvas class="waves" id="waves" aria-hidden="true"></canvas>
 <nav aria-label="Main">
-<ul><li><a href="#themes">Themes</a></li><li><a href="#consoles">Consoles</a></li><li><a href="#install">Install</a></li><li><a href="#limits">Limits</a></li></ul>
+<ul><li><a href="#themes">Themes</a></li><li><a href="#consoles">Consoles</a></li><li><a href="#install">Install</a></li><li><a href="#how">How it works</a></li></ul>
 <a class="btn" href="https://github.com/Luxotick/PSPotify-ME/releases">Download</a>
 </nav>
 <div class="mid">
@@ -37,7 +37,7 @@
 <g class="eq" fill="#1ed760"><rect x="180" y="113" width="12" height="20" rx="6"/><rect x="206" y="99" width="12" height="48" rx="6"/><rect x="232" y="82" width="12" height="82" rx="6"/><rect x="258" y="95" width="12" height="56" rx="6"/><rect x="284" y="67" width="12" height="112" rx="6"/><rect x="310" y="89" width="12" height="68" rx="6"/><rect x="336" y="76" width="12" height="94" rx="6"/><rect x="362" y="102" width="12" height="42" rx="6"/><rect x="388" y="113" width="12" height="20" rx="6"/></g>
 </svg>
 <h1 class="word">PSPotify</h1>
-<p class="lead">A free, open-source Spotify client for the PSP.</p>
+<p class="lead">A free, open-source Spotify client for the PSP</p>
 <div class="cta"><a class="btn" href="https://github.com/Luxotick/PSPotify-ME/releases">Download</a></div>
 </div>
 <a class="down" href="#demo" aria-label="Scroll to the demo"><svg width="26" height="16" viewBox="0 0 26 16" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l10 10L23 3"/></svg></a>
@@ -84,9 +84,9 @@
 <li>Secure Wi-Fi streaming, with TLS 1.2 bundled in the app<svg id="tlsArt" viewBox="0 -22 320 80" aria-hidden="true">
 <defs><g id="pkLock" fill="#050a06"><rect x="-31" y="25" width="22" height="22" rx="5"/><rect x="9" y="25" width="22" height="22" rx="5"/><rect x="49" y="25" width="22" height="22" rx="5"/><rect x="89" y="25" width="22" height="22" rx="5"/><rect x="129" y="25" width="22" height="22" rx="5"/><rect x="169" y="25" width="22" height="22" rx="5"/><rect x="209" y="25" width="22" height="22" rx="5"/></g>
 <g id="pkOne"><rect x="10" y="26" width="20" height="20" rx="4" fill="#fff" stroke="#050a06" stroke-width="2.500"/><path d="M16 33v6M20 30v12M24 33v6" stroke="#12853c" stroke-width="2.500" stroke-linecap="round"/></g>
-<g id="pkOpen"><use href="#pkOne" x="-40"/><use href="#pkOne"/><use href="#pkOne" x="40"/><use href="#pkOne" x="80"/><use href="#pkOne" x="120"/></g></defs>
+<g id="pkOut"><use href="#pkOne" x="-40"/><use href="#pkOne"/><use href="#pkOne" x="40"/></g><g id="pkIn"><use href="#pkOne"/><use href="#pkOne" x="40"/><use href="#pkOne" x="80"/></g></defs>
 <g class="air" fill="none" stroke="#12853c" stroke-width="6" stroke-linecap="round"><path d="M36 50h.01"/><path d="M24 38a17 17 0 0 1 24 0"/><path d="M14 27a32 32 0 0 1 44 0"/></g>
-<svg x="80" y="0" width="120" height="72"><use class="flow" href="#pkLock"/></svg><svg x="200" y="0" width="120" height="72"><use class="flow" href="#pkOpen"/></svg>
+<svg x="80" y="0" width="120" height="72"><use class="flow" href="#pkLock"/></svg><svg x="200" y="0" width="120" height="72"><use class="flow" href="#pkOut"/></svg>
 <g transform="translate(104 -22) scale(.6)"><path d="M147 32V22a13 13 0 0 1 26 0v10" fill="none" stroke="#12853c" stroke-width="6"/><rect x="136" y="30" width="48" height="36" rx="8" fill="#12853c"/><path d="M160 44v8" stroke="#fff" stroke-width="6" stroke-linecap="round"/></g></svg></li>
 <li>Free to give you a smooth UI experience<svg viewBox="0 0 320 160" aria-hidden="true">
 <rect x="20" y="8" width="280" height="148" rx="10" fill="#050a06"/>
@@ -106,7 +106,7 @@
 <div class="chip me"><h3>Media Engine</h3><ul>
 <li>Decoding Ogg Vorbis at 160 kbps<svg id="decArt" viewBox="0 0 320 132" aria-hidden="true">
 <defs><path id="pcm" d="M5 56v20M15 46v40M25 32v68M35 50v32M45 24v84M55 40v52M65 52v28M75 60v12" stroke="#1ed760" stroke-width="5" stroke-linecap="round"/></defs>
-<svg x="0" y="30" width="120" height="72"><use class="flow" href="#pkOpen"/></svg>
+<svg x="0" y="30" width="120" height="72"><use class="flow" href="#pkIn"/></svg>
 <svg x="180" y="0" width="140" height="132"><g class="flow2"><use href="#pcm" x="-80"/><use href="#pcm"/><use href="#pcm" x="80"/></g></svg>
 <path d="M130 26v80M150 26v80M170 26v80" stroke="#a4f5c0" stroke-width="5" stroke-linecap="round"/><rect x="112" y="34" width="76" height="64" rx="12" fill="#a4f5c0"/><g class="disc"><circle cx="150" cy="66" r="22" fill="#050a06"/><path d="M150 51a15 15 0 0 1 15 15M150 81a15 15 0 0 1-15-15" fill="none" stroke="#1ed760" stroke-width="3" stroke-linecap="round"/></g><circle cx="150" cy="66" r="5" fill="#a4f5c0"/></svg></li>
 <li>Five-band equalizer<svg viewBox="0 0 320 132" aria-hidden="true">

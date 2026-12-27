@@ -74,7 +74,7 @@ function lay(){
   for(let i=0;i<n;i++){
     const g=document.createElementNS(NS,'g'),u=document.createElementNS(NS,'use');
     u.setAttribute('href','#pkOne');u.setAttribute('x',-20);u.setAttribute('y',-36);g.append(u);group.append(g);
-    g.style.transform=at((i+.5)*step);
+    g.style.transform=at(i*step);
     if(!calm.matches)g.animate(Array.from({length:9},(_,j)=>({transform:at((i+j/8)*step)})),{duration:1300,iterations:Infinity}).startTime=0;
   }
   document.querySelectorAll('#how .flow').forEach(e=>e.getAnimations().forEach(m=>{m.startTime=0}));
