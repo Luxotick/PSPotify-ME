@@ -38,13 +38,13 @@ function card(t) {
   const row = document.createElement('div');
   row.className = 'row';
   const open = document.createElement('a');
-  open.className = 'button ghost';
+  open.className = 'button primary';
   open.href = `?theme=${encodeURIComponent(t.folder)}#editor`;
   open.dataset.theme = t.folder; // editor.js opens it without a reload
   open.textContent = 'Open in editor';
   const dl = document.createElement('button');
   dl.type = 'button';
-  dl.className = 'button primary';
+  dl.className = 'button ghost';
   dl.textContent = 'Download';
   dl.addEventListener('click', async () => {
     dl.disabled = true;

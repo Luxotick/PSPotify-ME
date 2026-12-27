@@ -1,5 +1,6 @@
-// The home page's animations: the demo PSP, the audio path between the two
-// processors, and the wave behind the header. All stop for reduced motion.
+// The home page's menu and animations: the demo PSP, the audio path between the
+// two processors, and the wave behind the header. The animations stop for
+// reduced motion.
 
 {
 const songs=[['Night Bus Window','Paper Lanterns','#1ed760',214],['Save Point','Low Battery','#5cc8ff',187],['Rooftop Radio','Mina Sol','#ff6f91',243],['Analog Summer','The Shoulder Buttons','#ffe27a',201]];
@@ -135,4 +136,21 @@ still.addEventListener('change',run);
 cv.addEventListener('webglcontextlost',e=>{e.preventDefault();cancelAnimationFrame(raf)});
 cv.addEventListener('webglcontextrestored',()=>{init();run()});
 }
+}
+
+{
+// Fixed menu: gets a backdrop once scrolled and marks the section in view.
+const bar=document.querySelector('.bar'),links=[...bar.querySelectorAll('li a')],root=document.documentElement;
+const of={how:'how',themes:'themes',editor:'themes','theme-help':'themes',consoles:'consoles',install:'install'};
+const secs=['demo','how','themes','editor','theme-help','consoles','install'].map(id=>document.getElementById(id)).filter(Boolean);
+new ResizeObserver(()=>root.style.setProperty('--navh',bar.offsetHeight+'px')).observe(bar);
+let busy=false;
+function spy(){
+  busy=false;bar.classList.toggle('stuck',scrollY>8);
+  const line=bar.offsetHeight+innerHeight*.3;let cur=null;
+  for(const s of secs)if(s.getBoundingClientRect().top<=line)cur=of[s.id]||null;
+  for(const a of links){const on=a.getAttribute('href')==='#'+cur;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','true');else a.removeAttribute('aria-current')}
+}
+addEventListener('scroll',()=>{if(!busy){busy=true;requestAnimationFrame(spy)}},{passive:true});
+addEventListener('resize',spy);spy();
 }
